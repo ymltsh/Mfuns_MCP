@@ -16,7 +16,7 @@ from . import config
 from .activity import activity, read_activity, set_account_resolver
 from .client import MfunsClient, MfunsError, api_identity, api_login
 from .format import author_name, html_to_text, quill_to_text, text_to_quill, ts_to_str
-from .upload import TASK_MANAGER, run_append_task, run_publish_task
+from .upload import TASK_MANAGER, _cover_url, run_append_task, run_publish_task
 
 logger = logging.getLogger(__name__)
 
@@ -550,7 +550,7 @@ def register_tools(mcp: MCPServer) -> None:
             category_id: 分类 ID（须为叶子分区；传父级分区会自动落到其第一个叶子子分区，缺省则返回可投稿分区提示；如 44=科技综合，51=交友专区）
             tags: 标签列表，最多 10 个
             copyright: 版权，2=原创（默认），1=转载，0=其他
-            cover: 封面图 https 外链（可选）
+            cover: 封面（可选）：本地图片路径或 http(s) 外链（外链自动下载转本地上传，官方已不支持外链封面）
             draft: 是否只存草稿，默认 False 直接投稿
         """
         try:
@@ -566,7 +566,7 @@ def register_tools(mcp: MCPServer) -> None:
             if tags:
                 payload["tags"] = ",".join(tags[:10])
             if cover:
-                payload["cover"] = cover
+                payload["cover"] = await _cover_url(client, cover)
             data = await client.post("/v1/contribute/article/create", json_body=payload)
             con = (data or {}).get("contribute") or {}
             msg = f"投稿成功: 投稿ID {con.get('id', '?')}，状态: {_STATUS_TEXT.get(con.get('status'), con.get('status'))}"
@@ -885,7 +885,7 @@ def register_tools(mcp: MCPServer) -> None:
             title: 标题（最长 30 字）
             content: 简介（纯文本）
             category_id: 分类 ID（须为叶子分区；传父级分区会自动落到其第一个叶子子分区，缺省默认 1 动画>MMD.3D 请显式指定）
-            cover: 封面：https 外链或本地图片路径（本地图自动上传为 /static/xxx），缺省使用平台默认封面
+            cover: 封面（可选）：本地图片路径或 http(s) 外链（外链自动下载转本地上传），缺省使用平台默认封面
             copyright: 版权，0=其他（默认，适合转载），1=转载，2=原创
             tags: 标签列表，最多 10 个
             extra_files: 额外分P 的本地文件路径列表（P2、P3…）
@@ -993,14 +993,14 @@ def register_tools(mcp: MCPServer) -> None:
             video_url: 视频直链 URL（P1，https）
             content: 简介（纯文本）
             category_id: 分类 ID（须为叶子分区；传父级分区会自动落到其第一个叶子子分区，缺省默认 1 动画>MMD.3D 请显式指定）
-            cover: 封面图 https 外链（视频投稿必填）
+            cover: 封面（必填）：本地图片路径（也支持 http(s) 外链，自动下载转本地上传）
             copyright: 版权，0=其他（默认，适合转载），1=转载，2=原创
             tags: 标签列表，最多 10 个
             parts: 额外分P 的外链 URL 列表（P2、P3…）
         """
         try:
             if not cover:
-                return "错误: 视频投稿需提供封面图 https 外链（cover 参数）"
+                return "错误: 视频投稿需提供封面（cover 参数，本地图片路径）"
             videos: list[dict] = [{"type": "link", "content": video_url, "title": title}]
             for i, url in enumerate(parts or [], start=2):
                 videos.append({"type": "link", "content": url, "title": f"P{i}"})
@@ -1014,8 +1014,7 @@ def register_tools(mcp: MCPServer) -> None:
             }
             if tags:
                 payload["tags"] = ",".join(tags[:10])
-            if cover:
-                payload["cover"] = cover
+            payload["cover"] = await _cover_url(client, cover)
             data = await client.post("/v1/contribute/video/create", json_body=payload)
             con = (data or {}).get("contribute") or {}
             msg = f"视频投稿成功: 投稿ID {con.get('id', '?')}，状态: {_STATUS_TEXT.get(con.get('status'), con.get('status'))}"
@@ -1064,7 +1063,7 @@ def register_tools(mcp: MCPServer) -> None:
             content: 新正文/简介（update 必填，纯文本或 Markdown）
             category_id: 新分类 ID（update 必填）
             tags: 新标签（update 可选）
-            cover: 新封面（update 可选）
+            cover: 新封面（update 可选）：本地图片路径或 http(s) 外链（外链自动下载转本地上传）
             draft: 更新后是否保持草稿（文章 update 可选，不传则进入审核队列；草稿稿件更新建议传 true）
             video_url: P1 外链直链 URL（视频 update 时提供 video_url 或 video_id 之一，作为 P1）
             video_id: P1 本地上传 VOD 库记录 ID（视频 update 时提供 video_url 或 video_id 之一，作为 P1；数字 id 必须为整数语义，工具自动转整数）
@@ -1131,7 +1130,7 @@ def register_tools(mcp: MCPServer) -> None:
                 if tags:
                     payload["tags"] = ",".join(tags[:10])
                 if cover:
-                    payload["cover"] = cover
+                    payload["cover"] = await _cover_url(client, cover)
                 if type == "article":
                     payload["content"] = content
                     payload["content_format"] = "markdown"
@@ -1146,7 +1145,7 @@ def register_tools(mcp: MCPServer) -> None:
                     if not video_url and not video_id and not parts and not append_files:
                         return "错误: 视频 update 需提供 video_url/video_id（P1）、parts 或 append_files（追加分P）"
                     if not cover and not append_files:
-                        return "错误: 视频 update 需提供 cover 封面图 https 外链"
+                        return "错误: 视频 update 需提供 cover 封面（本地图片路径）"
                     if append_files and (video_url or video_id or parts):
                         return "错误: append_files 与 video_url/video_id/parts 互斥（追加本地上传分P 请单独使用 append_files）"
                     if append_files:

@@ -16,12 +16,16 @@ import asyncio
 import base64
 import json
 import logging
+import mimetypes
+import secrets
 import shutil
+import tempfile
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable
 
+import httpx
 import oss2
 
 from . import config
@@ -473,16 +477,54 @@ async def _upload_part(
 
 
 async def _cover_url(client: MfunsClient, cover: str) -> str:
-    """封面解析：https 外链直接用；本地图片自动 upload_image 转 /static/xxx；缺省用平台默认封面。"""
-    if cover.startswith(("https://", "http://")):
+    """封面解析：统一转为平台本地 /static/xxx 路径（官方已不再支持外链封面）。
+
+    - http(s) 外链：自动下载到本地临时文件后 upload_image 上传
+    - /static/... 平台已上传路径：直接复用
+    - 本地图片路径：直接 upload_image 上传
+    - 空：用平台默认封面
+    """
+    if not cover:
+        return DEFAULT_COVER
+    if cover.startswith("/static/"):
         return cover
-    if cover:
-        media = await client.upload_image(cover)
-        file_path = ((media or {}).get("file") or {}).get("file_path") or (media or {}).get("file_path")
-        if not file_path:
-            raise MfunsError(-1, f"封面上传后未返回 file_path: {media}")
-        return str(file_path)
-    return DEFAULT_COVER
+    local_path = cover
+    if cover.startswith(("https://", "http://")):
+        local_path = await _download_cover(cover)
+    try:
+        media = await client.upload_image(local_path)
+    finally:
+        if local_path != cover:
+            _remove_quiet(local_path)
+    file_path = ((media or {}).get("file") or {}).get("file_path") or (media or {}).get("file_path")
+    if not file_path:
+        raise MfunsError(-1, f"封面上传后未返回 file_path: {media}")
+    return str(file_path)
+
+
+async def _download_cover(url: str) -> str:
+    """下载外链封面到本地临时文件（供 upload_image 转平台 /static/ 路径）。"""
+    try:
+        async with httpx.AsyncClient(timeout=60.0, follow_redirects=True) as http:
+            resp = await http.get(url)
+            resp.raise_for_status()
+    except httpx.HTTPError as e:
+        raise MfunsError(-1, f"外链封面下载失败: {url}（{e}）")
+    ext = mimetypes.guess_extension((resp.headers.get("content-type") or "").split(";")[0].strip()) or ".jpg"
+    if ext not in (".jpg", ".jpeg", ".png", ".gif", ".webp"):
+        ext = ".jpg"
+    tmp_dir = Path(tempfile.gettempdir()) / "mfuns_cover"
+    tmp_dir.mkdir(parents=True, exist_ok=True)
+    p = tmp_dir / f"cover_{int(time.time() * 1000)}_{secrets.token_hex(6)}{ext}"
+    p.write_bytes(resp.content)
+    return str(p)
+
+
+def _remove_quiet(path: str) -> None:
+    try:
+        Path(path).unlink(missing_ok=True)
+    except Exception:
+        pass
 
 
 async def _log_completion(task: TaskInfo) -> None:
