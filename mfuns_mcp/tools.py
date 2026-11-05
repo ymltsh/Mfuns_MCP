@@ -14,9 +14,11 @@ from mcp.server import MCPServer
 
 from . import config
 from .activity import activity, read_activity, set_account_resolver
+from .blacklist import parse_blacklist_user_ids
 from .client import MfunsClient, MfunsError, api_identity, api_login
 from .format import author_name, html_to_text, quill_to_text, text_to_quill, ts_to_str
 from .upload import TASK_MANAGER, _cover_url, run_append_task, run_publish_task
+from .video_media import fetch_video_media, resource_type
 
 logger = logging.getLogger(__name__)
 
@@ -153,11 +155,12 @@ def _ensure_list(data: Any) -> list:
 
 
 def _item_line(it: dict, base_path: str) -> str:
+    base_path = resource_type(it, base_path)
     aid = it.get("id") or it.get("resource_id") or ""
     title = (it.get("title") or "无标题").strip()
     summary = (it.get("summary") or "").strip()
     line = (
-        f"- [{aid}] {title} | 作者: {author_name(it)}"
+        f"- [{aid}] {title} | resource_type={base_path} | 作者: {author_name(it)}"
         f" | 评论: {it.get('comment_count', '?')} | 赞: {it.get('like_count', '?')}"
     )
     if summary:
@@ -206,7 +209,7 @@ def _category_name(data: dict) -> str:
     return str(cat) if cat else ""
 
 
-async def _detail_lines(client: MfunsClient, rtype: str, rid: int) -> tuple[list[str], int | None]:
+async def _detail_lines(client: MfunsClient, rtype: str, rid: int, include_video_media: bool = False) -> tuple[list[str], int | None]:
     """读取内容详情（不含评论区），返回 (行列表, 评论区 area_id)。"""
     if rtype == "article":
         data = await client.get("/v1/article/get", id=rid, html=1)
@@ -230,7 +233,7 @@ async def _detail_lines(client: MfunsClient, rtype: str, rid: int) -> tuple[list
         lines.append(html_to_text(art.get("content") or "") or "(无正文)")
         return lines, art.get("comment_area_id")
     if rtype == "video":
-        data = await client.get("/v1/video/get", id=rid, html=1)
+        data = await client.get("/v1/video/get", id=rid, html=1, noAddress=1)
         if not isinstance(data, dict) or not data.get("id"):
             raise MfunsError(-1, "视频不存在或无法访问")
         tags = data.get("tags") or data.get("tag") or []
@@ -252,9 +255,16 @@ async def _detail_lines(client: MfunsClient, rtype: str, rid: int) -> tuple[list
             lines.append("标签: " + "、".join(str(t) for t in tags))
         vids = data.get("videos") or []
         if isinstance(vids, list) and vids:
-            lines.append("分P: " + ", ".join(str(v.get("title") or "?") for v in vids))
+            lines.append("分P: " + ", ".join(f"P{i}: {v.get('title') or '?'}" for i, v in enumerate(vids, 1) if isinstance(v, dict)))
         lines.append("---简介---")
         lines.append(html_to_text(data.get("content") or "") or "(无简介)")
+        lines.append("[观看状态] 以上仅为简介和元数据，尚未观看或转录。需要了解语音时，按需调用 mfuns_video_media(resource_id=" + str(rid) + ", part=1)，再将其中的 url 传给 transcribe_video；不要将帖子页面链接交给转录工具。")
+        if include_video_media:
+            try:
+                media = await fetch_video_media(client, rid)
+                lines.extend(["---视频转录候选（P1，JSON；不是转录结果）---", json.dumps(media, ensure_ascii=False)])
+            except Exception:
+                lines.append("[视频地址暂不可用] 详情仍可阅读；稍后按需重试 mfuns_video_media。")
         return lines, data.get("comment_area_id")
     # feed
     data = await client.get("/v1/feeds/get", id=rid, html=1)
@@ -290,7 +300,7 @@ def register_tools(mcp: MCPServer) -> None:
         limit: int = 20,
         content_type: str = "all",
     ) -> str:
-        """浏览 Mfuns 社区内容流：推荐、热门、全站动态、分类帖子或最新动态。
+        """浏览 Mfuns 社区内容流：推荐、热门、全站动态、分类帖子或最新动态。只返回列表和摘要，不表示已观看视频。按兴趣选中后，先用 mfuns_read 读取详情；需要语音证据时用 mfuns_video_media 获取所选分P的MP4，再按需调用 transcribe_video。不要批量转录列表。
 
         Args:
             mode: 内容流模式，可选: recommend=首页推荐, hot=热门榜, feed=全站动态, category=分类帖子列表, latest=最新动态（第三方聚合时间线 mfuns.wgen.top，返回 LLM 优化的 Markdown）
@@ -308,7 +318,7 @@ def register_tools(mcp: MCPServer) -> None:
                     {"type": content_type, "limit": limit, "format": "markdown"},
                 )
                 title = "all" if content_type == "all" else content_type
-                return f"Mfuns 最新动态（{title}，第三方聚合 mfuns.wgen.top）:\n\n{text.strip()}"
+                return f"Mfuns 最新动态（{title}，第三方聚合 mfuns.wgen.top）:\n\n{text.strip()}\n\n[视频使用提示] 列表摘要不等于观看。选中视频后 mfuns_read(resource_type=video)，需要语音证据时 mfuns_video_media → transcribe_video；不批量转录。"
             if mode == "recommend":
                 data = await client.get(
                     "/v1/recommend/get",
@@ -336,6 +346,7 @@ def register_tools(mcp: MCPServer) -> None:
                 return "没有找到内容"
             lines = [f"Mfuns 内容流（{mode}，显示 {len(items)} 条）:"]
             lines.extend(_item_line(it, base) for it in items)
+            lines.append("[视频使用提示] 按 resource_type 调用 mfuns_read 读取所选内容；需要理解视频语音时 mfuns_video_media → transcribe_video。列表摘要不是视频证据。")
             return "\n".join(lines)
         except Exception as e:
             return _fmt_err(e)
@@ -347,6 +358,7 @@ def register_tools(mcp: MCPServer) -> None:
         resource_type: str = "article",
         comment_depth: int = 1,
         comment_limit: int = 30,
+        include_video_media: bool = False,
     ) -> str:
         """读取内容详情与评论区（帖子/视频/动态，回复前必读）。
 
@@ -355,11 +367,12 @@ def register_tools(mcp: MCPServer) -> None:
             resource_id: 内容 ID（文章/视频/动态 ID）
             comment_depth: 评论层级，1=只看一楼评论（默认），2=一楼评论加回复
             comment_limit: 返回的评论条数上限，默认 30
+            include_video_media: 视频详情是否同时获取P1的MP4转录候选，默认false；只获取地址，不自动转录。其它分P用mfuns_video_media选择
         """
         try:
             if resource_type not in ("article", "video", "feed"):
                 return "错误: resource_type 仅支持 article / video / feed"
-            lines, area_id = await _detail_lines(client, resource_type, resource_id)
+            lines, area_id = await _detail_lines(client, resource_type, resource_id, include_video_media)
             if area_id:
                 comments = await client.get(
                     "/v1/comment/list", area_id=area_id, page=1, order="desc", html=1
@@ -371,6 +384,21 @@ def register_tools(mcp: MCPServer) -> None:
             return "\n".join(lines)
         except Exception as e:
             return _fmt_err(e)
+
+    @mcp.tool()
+    @activity("video_media", lambda kw: {"type": "video", "id": kw.get("resource_id")})
+    async def mfuns_video_media(resource_id: int, part: int = 1) -> str:
+        """获取选中视频分P的MP4播放直链和转录工具交接信息（JSON，只读，不下载、不转录）。当语音内容有助于当前讨论时按需调用。返回candidate只表示播放元数据，未理解视频；可将url原样传给AstrBot的transcribe_video，再用get_video_transcript查询pending任务。保留auth_key等完整签名，不用page_url转录。若没有转录工具可用或返回unavailable，不能声称已观看。不要对浏览列表逐项批量调用。
+
+        Args:
+            resource_id: 视频稿件ID，不是VOD库ID或评论区ID
+            part: 分P序号，从1开始，默认P1；分P名称先用mfuns_read查看
+        """
+        try:
+            return json.dumps(await fetch_video_media(client, resource_id, part), ensure_ascii=False)
+        except Exception:
+            # Signed playback URLs and provider response text must not leak via errors.
+            return json.dumps({"schema_version": 1, "status": "unavailable", "reason": "playback_lookup_failed", "resource_id": resource_id, "part": part}, ensure_ascii=False)
 
     @mcp.tool()
     @activity("search", lambda kw: {"type": kw.get("type") or "resource", "id": kw.get("query")})
@@ -457,20 +485,60 @@ def register_tools(mcp: MCPServer) -> None:
             return _fmt_err(e)
 
     @mcp.tool()
+    @activity(lambda kw: f"blacklist_{kw.get('action') or 'list'}", _target_user)
+    async def mfuns_blacklist(action: str = "list", user_id: int | None = None) -> str:
+        """管理当前账号的用户黑名单：查询、检查、拉黑或解除拉黑。写入后重新查询确认状态，使用社区 token 鉴权。
+
+        Args:
+            action: list=查看黑名单（默认）, check=检查用户是否已拉黑, block=拉黑用户, unblock=解除拉黑
+            user_id: 目标用户 UID，check/block/unblock 必填，必须为正整数
+        """
+        if action not in ("list", "check", "block", "unblock"):
+            return "错误: action 仅支持 list / check / block / unblock"
+        if action != "list" and (isinstance(user_id, bool) or not isinstance(user_id, int) or user_id <= 0):
+            return "错误: check/block/unblock 需提供正整数 user_id"
+        try:
+            if action in ("block", "unblock"):
+                path = "/v1/blacklist/add" if action == "block" else "/v1/blacklist/delete"
+                await client.post(path, json_body={"user_id": user_id})
+                try:
+                    ids = parse_blacklist_user_ids(await client.get("/v1/blacklist/get"))
+                except Exception as e:
+                    return f"错误: 黑名单写入已提交，但状态查询失败，请用 check 核实后再操作。{_fmt_err(e)}"
+                if (user_id in ids) != (action == "block"):
+                    return "错误: 黑名单状态校验失败，请用 check 刷新核实后再操作"
+                verb = "拉黑" if action == "block" else "解除拉黑"
+                return f"已{verb}用户 {user_id}（已确认黑名单状态）"
+            ids = parse_blacklist_user_ids(await client.get("/v1/blacklist/get"))
+            if action == "check":
+                return f"用户 {user_id}: {'已拉黑' if user_id in ids else '未拉黑'}"
+            return f"黑名单共 {len(ids)} 人：" + (", ".join(str(uid) for uid in sorted(ids)) or "空")
+        except Exception as e:
+            return _fmt_err(e)
+
+    @mcp.tool()
     @activity(
         lambda kw: "create" if kw.get("target_type") != "comment" else "create_reply",
         _target_comment_obj,
     )
-    async def mfuns_comment(target_type: str, target_id: int, content: str) -> str:
-        """发表评论或回复评论（内容为纯文本，自动转换为论坛格式）。
+    async def mfuns_comment(
+        target_type: str,
+        target_id: int,
+        content: str = "",
+        images: list[str] | None = None,
+    ) -> str:
+        """发表评论或回复评论（纯文本自动转 Quill，可附带图片）。
 
         Args:
             target_type: 评论对象，可选: article=评论帖子, video=评论视频, feed=评论动态, comment=回复评论
             target_id: 文章/视频/动态 ID（target_type=article/video/feed）或评论 ID（target_type=comment）
-            content: 评论/回复内容
+            content: 评论/回复内容（仅图片时可为空）
+            images: 图片列表（可选）：本地图片路径或 http(s) 外链（外链自动下载转本地上传，官方不支持外链直传）；
+                    回复评论（target_type=comment）的 create_reply 仅支持文本（工具接口限制），带图请改用
+                    target_type=article/video/feed 评论该资源
         """
         try:
-            if not content.strip():
+            if not content.strip() and not images:
                 return "错误: 内容不能为空"
             quill = text_to_quill(content)
             if target_type in ("article", "video", "feed"):
@@ -480,13 +548,22 @@ def register_tools(mcp: MCPServer) -> None:
                     area_id = await client.video_area_id(target_id)
                 else:
                     area_id = await client.feed_area_id(target_id)
-                data = await client.post(
-                    "/v1/comment/create",
-                    json_body={"area_id": area_id, "content": quill, "html": 1},
-                )
+                payload: dict = {"area_id": area_id, "content": quill, "html": 1}
+                if images:
+                    payload["images"] = json.dumps(
+                        [await _cover_url(client, ref) for ref in images],
+                        ensure_ascii=False,
+                    )
+                data = await client.post("/v1/comment/create", json_body=payload)
                 floor = data.get("floor_num") if isinstance(data, dict) else None
-                return f"评论成功（{target_type} {target_id}，楼层 {floor or '?'}）"
+                n_img = len(images or [])
+                return f"评论成功（{target_type} {target_id}，楼层 {floor or '?'}，{n_img} 张图）"
             if target_type == "comment":
+                if images:
+                    return (
+                        "错误: 回复评论（create_reply）仅支持文本（工具接口限制），"
+                        "带图请改用 target_type=article/video/feed 评论该资源"
+                    )
                 await client.post(
                     "/v1/comment/create_reply",
                     json_body={"comment_id": target_id, "content": quill},
