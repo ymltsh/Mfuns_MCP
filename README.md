@@ -239,6 +239,6 @@ mfuns_mcp/
 
 ## 许可证
 
-本项目的原创代码和文档采用 [双重许可](LICENSE)。所有人均可选择 [AGPL-3.0-only](LICENSES/AGPL-3.0-only.txt)。符合条件的使用者也可选择 [MITNC-1.0](LICENSES/MITNC-1.0.txt)。MITNC 的限制不适用于 AGPL 授权。
+项目源码采用 [双重许可](LICENSE):[AGPL-3.0-only](LICENSES/AGPL-3.0-only.txt) OR [MITNC-1.0](LICENSES/MITNC-1.0.txt)
 
 第三方内容仍遵循各自的许可条款。
