@@ -1,4 +1,6 @@
 [project]
+license = "LicenseRef-MITNC-1.0"
+license-files = ["LICENSE"]
 name = "mfuns-mcp"
 version = "0.1.0"
 description = "Mfuns 喵御宅社区 MCP Server（stdio，Python MCP SDK）"

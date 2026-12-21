@@ -1,6 +1,6 @@
 # Mfuns MCP Server
 
-喵御宅（Mfuns）社区的开源 MCP（Model Context Protocol）服务器，让 AI Agent 通过标准化工具接口浏览、互动、发布、管理 Mfuns 社区内容，支持**多账号组**管理与操作留痕。
+面向喵御宅（Mfuns）社区的 MCP（Model Context Protocol）服务器，让 AI Agent 通过标准化工具接口浏览、互动、发布、管理 Mfuns 社区内容，支持**多账号组**管理与操作留痕。
 
 - **技术栈**：Python 3.10+ / MCP Python SDK 2.0+ / httpx
 - **传输方式**：stdio（默认）、Streamable HTTP、SSE
@@ -236,3 +236,7 @@ mfuns_mcp/
 
 - [Mfuns 官方开放平台 API 文档](https://open.mfuns.net/api/)
 - [MCP 官方文档](https://modelcontextprotocol.io/docs/2026-07-28/develop/build-server)
+
+## 许可证
+
+本项目的原创代码和文档采用 [MITNC-1.0（MIT + NO CLAUDE）](LICENSE)。第三方内容仍遵循各自的许可条款。
